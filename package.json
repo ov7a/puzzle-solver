@@ -1,0 +1,25 @@
+{
+  "name": "aquarium-solver",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Serverless, offline Aquarium puzzle solver. Paste a screenshot, get the next deductive step.",
+  "scripts": {
+    "res:build": "bunx rescript",
+    "res:watch": "bunx rescript -w",
+    "res:clean": "bunx rescript clean",
+    "bundle": "bunx esbuild lib/es6/src/Main.res.js --bundle --minify --target=safari11 --outfile=public/app.js",
+    "build": "bun run res:build && bun run bundle",
+    "serve": "bun run scripts/serve.ts",
+    "start": "bun run build && bun run serve",
+    "test": "bun run res:build && bun lib/es6/test/SolverTest.res.js && bun lib/es6/test/ParserTest.res.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "rescript": "^11.1.0"
+  },
+  "trustedDependencies": [
+    "rescript",
+    "esbuild"
+  ]
+}

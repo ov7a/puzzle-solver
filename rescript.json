@@ -1,0 +1,19 @@
+{
+  "name": "aquarium-solver",
+  "sources": [
+    { "dir": "src", "subdirs": true },
+    { "dir": "test", "type": "dev", "subdirs": true }
+  ],
+  "package-specs": [
+    {
+      "module": "esmodule",
+      "in-source": false
+    }
+  ],
+  "suffix": ".res.js",
+  "bs-dependencies": [],
+  "warnings": {
+    "number": "-44-45",
+    "error": "+101"
+  }
+}

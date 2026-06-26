@@ -1,0 +1,66 @@
+name: Build & Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run tests
+        run: bun run test
+
+      - name: Build static site
+        run: bun run build
+
+      - name: Upload site artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: aquarium-solver
+          path: |
+            public/index.html
+            public/app.js
+          if-no-files-found: error
+
+      # ---- on a published release: attach the built site as a zip asset ----
+      # Uses the preinstalled gh CLI (no Node-based action) so the Node-24 fix stays intact.
+      - name: Attach build to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd public && zip -r ../aquarium-solver.zip .)
+          gh release upload "${{ github.event.release.tag_name }}" aquarium-solver.zip --clobber
+
+      # ---- on push to the default branch: publish to ov7a.github.io ----
+      - name: Deploy to ov7a.github.io/puzzle-solver
+        if: github.event_name == 'push'
+        uses: cpina/github-action-push-to-another-repository@07c4d7b3def0a8ebe788a8f2c843a4e1de4f6900
+        env:
+          API_TOKEN_GITHUB: ${{ secrets.API_TOKEN_GITHUB }}
+        with:
+          source-directory: public
+          destination-github-username: ov7a
+          destination-repository-name: ov7a.github.io
+          user-email: ov7a@yandex.ru
+          commit-message: autocommit from ORIGIN_COMMIT
+          target-branch: master
+          target-directory: puzzle-solver
