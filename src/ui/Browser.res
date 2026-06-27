@@ -63,6 +63,67 @@ function(url, cb){
 }
 `)
 
+// Decode a PNG data URL to RGBA bytes WITHOUT canvas: parse chunks, inflate IDAT via the
+// browser's DecompressionStream, and unfilter. This is the only way to read pixels under Firefox
+// anti-fingerprinting, which randomises/blanks every canvas read. Calls onErr (so the caller can
+// fall back to the canvas path) if the URL isn't an 8-bit non-interlaced PNG or anything fails.
+let decodePng: (string, (int, int, array<int>) => unit, unit => unit) => unit = %raw(`
+function(dataUrl, cb, onErr){
+  try {
+    var pfx = 'data:image/png;base64,';
+    if (dataUrl.slice(0, pfx.length) !== pfx || typeof DecompressionStream === 'undefined'){ onErr(); return; }
+    var bin = atob(dataUrl.slice(pfx.length)), bytes = new Uint8Array(bin.length);
+    for (var i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+    var pos=8, w, h, bitDepth, colorType, interlace, palette=null, idat=[];
+    function u32(i){ return ((bytes[i]<<24|bytes[i+1]<<16|bytes[i+2]<<8|bytes[i+3])>>>0); }
+    while (pos < bytes.length){
+      var len=u32(pos), type=String.fromCharCode(bytes[pos+4],bytes[pos+5],bytes[pos+6],bytes[pos+7]), d=pos+8;
+      if (type==='IHDR'){ w=u32(d); h=u32(d+4); bitDepth=bytes[d+8]; colorType=bytes[d+9]; interlace=bytes[d+12]; }
+      else if (type==='PLTE'){ palette=bytes.slice(d,d+len); }
+      else if (type==='IDAT'){ idat.push(bytes.slice(d,d+len)); }
+      else if (type==='IEND'){ break; }
+      pos = d+len+4;
+    }
+    if (!w || bitDepth!==8 || interlace!==0){ onErr(); return; }
+    var total=0; for (var i=0;i<idat.length;i++) total+=idat[i].length;
+    var comp=new Uint8Array(total), off=0;
+    for (var i=0;i<idat.length;i++){ comp.set(idat[i], off); off+=idat[i].length; }
+    var stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream('deflate'));
+    new Response(stream).arrayBuffer().then(function(ab){
+      try {
+        var raw=new Uint8Array(ab);
+        var ch = colorType===6?4 : colorType===2?3 : colorType===4?2 : 1;
+        var bpp = Math.max(1, Math.ceil(ch*bitDepth/8)), stride = Math.ceil(ch*bitDepth*w/8);
+        var out = new Array(w*h*4); var prev = new Uint8Array(stride), p=0;
+        for (var y=0;y<h;y++){
+          var f=raw[p++]; var cur=new Uint8Array(stride);
+          for (var x=0;x<stride;x++){
+            var a = x>=bpp?cur[x-bpp]:0, b=prev[x], c=x>=bpp?prev[x-bpp]:0, v=raw[p+x], val;
+            if (f===0) val=v; else if (f===1) val=v+a; else if (f===2) val=v+b;
+            else if (f===3) val=v+((a+b)>>1);
+            else if (f===4){ var q=a+b-c, pa=Math.abs(q-a), pb=Math.abs(q-b), pc=Math.abs(q-c); val=v+((pa<=pb&&pa<=pc)?a:(pb<=pc?b:c)); }
+            else val=v;
+            cur[x]=val&255;
+          }
+          p+=stride;
+          for (var x=0;x<w;x++){
+            var o=(y*w+x)*4;
+            if (colorType===6){ out[o]=cur[x*4]; out[o+1]=cur[x*4+1]; out[o+2]=cur[x*4+2]; out[o+3]=cur[x*4+3]; }
+            else if (colorType===2){ out[o]=cur[x*3]; out[o+1]=cur[x*3+1]; out[o+2]=cur[x*3+2]; out[o+3]=255; }
+            else if (colorType===0){ var g=cur[x]; out[o]=g; out[o+1]=g; out[o+2]=g; out[o+3]=255; }
+            else if (colorType===3 && palette){ var ix=cur[x]; out[o]=palette[ix*3]; out[o+1]=palette[ix*3+1]; out[o+2]=palette[ix*3+2]; out[o+3]=255; }
+            else if (colorType===4){ var g2=cur[x*2]; out[o]=g2; out[o+1]=g2; out[o+2]=g2; out[o+3]=cur[x*2+1]; }
+            else { onErr(); return; }
+          }
+          prev=cur;
+        }
+        cb(w, h, out);
+      } catch(e){ onErr(); }
+    }).catch(function(){ onErr(); });
+  } catch(e){ onErr(); }
+}
+`)
+
 // Render a digit in the platform font and return its pixels — used to build match templates.
 let renderDigit: int => (int, int, array<int>) = %raw(`
 function(d){

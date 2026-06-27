@@ -192,4 +192,24 @@ runCase(
   ~greyRows=[2, 8],
 )
 
+// ---- clue reading at 15x15, including two-digit clues (10, 12) ------------------
+// A real puzzle's clue row/column (from a pasted screenshot). Only the clue strips matter here,
+// so the grid is one empty aquarium; this exercises multi-digit segmentation at a wide scale.
+{
+  let n = 15
+  let regions = Belt.Array.makeBy(n, _ => "AAAAAAAAAAAAAAA")
+  let fills = Belt.Array.makeBy(n, _ => "...............")
+  let rowClues = [12, 9, 5, 4, 7, 9, 9, 5, 2, 4, 5, 1, 12, 5, 3]
+  let colClues = [4, 9, 8, 7, 5, 5, 2, 7, 7, 9, 10, 7, 5, 3, 4]
+  let img = Fixture.makeImage(~regions, ~fills, ~rowClues, ~colClues, ~cell=40, ~off=44, ~margin=4)
+  let px = Pixels.fromBytes(img.width, img.height, img.data)
+  switch Parser.parse(px, templates) {
+  | Error(msg) => check("15x15 clues: parsed (" ++ msg ++ ")", false)
+  | Ok(p) =>
+    check("15x15 clues: grid size", p.puzzle.rows == n && p.puzzle.cols == n)
+    check("15x15 clues: column clues", p.puzzle.colClues == colClues)
+    check("15x15 clues: row clues", p.puzzle.rowClues == rowClues)
+  }
+}
+
 Js.log("All parser tests passed.")

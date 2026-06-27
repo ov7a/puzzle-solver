@@ -18,19 +18,41 @@ let lastDeduction: ref<option<Solver.deduction>> = ref(None)
 // detected confidences and board.
 let lastParsed: ref<option<Parser.parsed>> = ref(None)
 
-// Build digit-match templates from the platform font, once at startup.
-let buildTemplates = (): unit => {
-  let ts = []
-  for d in 0 to 9 {
-    let (w, h, data) = Browser.renderDigit(d)
-    let p = Pixels.fromBytes(w, h, data)
-    switch Belt.Array.get(Digits.segment(p, 128, {x0: 0, y0: 0, x1: w, y1: h}), 0) {
-    | Some(seg) => Belt.Array.push(ts, {Digits.value: d, glyph: Digits.normalize(p, 128, seg)})
-    | None => ()
+// Is canvas readback trustworthy? Render a digit twice: Firefox anti-fingerprinting returns blank
+// (no dark pixels) or randomised (the two reads differ) data, both of which fail this check.
+let canvasReliable = (): bool => {
+  let (_, _, a) = Browser.renderDigit(7)
+  let (_, _, b) = Browser.renderDigit(7)
+  let dark = ref(0)
+  let i = ref(0)
+  while i.contents < Belt.Array.length(a) {
+    if mod(i.contents, 4) == 0 && Belt.Array.getExn(a, i.contents) < 128 {
+      dark := dark.contents + 1
     }
+    i := i.contents + 1
   }
-  templates := ts
+  dark.contents > 20 && a == b
 }
+
+// Build digit templates from the platform font when canvas is trustworthy (best quality); else
+// use the built-in patterns. Done lazily on first upload (inside the user-gesture window).
+let buildTemplates = (): unit =>
+  if canvasReliable() {
+    let ts = []
+    for d in 0 to 9 {
+      let (w, h, data) = Browser.renderDigit(d)
+      let p = Pixels.fromBytes(w, h, data)
+      switch Belt.Array.get(Digits.segment(p, 128, {x0: 0, y0: 0, x1: w, y1: h}), 0) {
+      | Some(seg) => Belt.Array.push(ts, {Digits.value: d, glyph: Digits.normalize(p, 128, seg)})
+      | None => ()
+      }
+    }
+    templates := ts
+  } else {
+    // Canvas blocked/randomised (Firefox anti-fingerprinting) → real-font templates baked from
+    // puzzle-aquarium screenshots.
+    templates := BakedGlyphs.templates()
+  }
 
 let persist = (s: session): unit =>
   Persist.save({
@@ -267,43 +289,51 @@ and openClueEditor = (): unit =>
   | _ => ()
   }
 
+// Parse decoded pixels: start solving, or report a parse error.
+let parseAndSolve = (dataUrl: string, w: int, h: int, data: array<int>): unit => {
+  switch Parser.parse(Pixels.fromBytes(w, h, data), templates.contents) {
+  | Error(msg) =>
+    Browser.drawScene(dataUrl, [])
+    Browser.setHidden("drop", true)
+    setClueStrips([], [])
+    Browser.setHtml("origwrap", "")
+    Browser.setHtml("cluehead", "")
+    Browser.setHtml(
+      "explain",
+      `<p class="rule">Couldn't read this image</p><p>${msg}</p>` ++
+      `<p class="hint">The image above is what was pasted (${Belt.Int.toString(w)}×${Belt.Int.toString(
+          h,
+        )} px). A tighter crop to just the puzzle usually helps.</p>`,
+    )
+    Browser.setHtml("controls", `<button id="newimg" class="primary">Try another image</button>`)
+    Browser.onClick("newimg", resetToInput)
+  | Ok(parsed) =>
+    Browser.setHtml("message", "")
+    lastParsed := Some(parsed)
+    let s = {
+      image: dataUrl,
+      puzzle: parsed.puzzle,
+      board: parsed.board,
+      xs: parsed.grid.xs,
+      ys: parsed.grid.ys,
+    }
+    current := Some(s)
+    persist(s)
+    renderSolving()
+  }
+}
+
 let onImage = (dataUrl: string): unit => {
   Browser.setHtml("message", "Analysing the screenshot…")
-  Browser.decodeImage(dataUrl, (w, h, data) => {
-    let p = Pixels.fromBytes(w, h, data)
-    switch Parser.parse(p, templates.contents) {
-    | Error(msg) =>
-      // Show exactly what was pasted, so it's clear what the parser saw.
-      Browser.drawScene(dataUrl, [])
-      Browser.setHidden("drop", true)
-      setClueStrips([], [])
-      Browser.setHtml("origwrap", "")
-      Browser.setHtml("cluehead", "")
-      Browser.setHtml(
-        "explain",
-        `<p class="rule">Couldn't read this image</p><p>${msg}</p>` ++
-        `<p class="hint">The image above is what was pasted (${Belt.Int.toString(w)}×${Belt.Int.toString(h)} px). ` ++
-        `A tighter crop to just the puzzle usually helps.</p>`,
-      )
-      Browser.setHtml("controls", `<button id="newimg" class="primary">Try another image</button>`)
-      Browser.onClick("newimg", resetToInput)
-    | Ok(parsed) =>
-      Browser.setHtml("message", "")
-      // Run with the detected clues straight away; the disclaimer + "Fix clue numbers" let the
-      // user correct any misread number without blocking the first hint.
-      lastParsed := Some(parsed)
-      let s = {
-        image: dataUrl,
-        puzzle: parsed.puzzle,
-        board: parsed.board,
-        xs: parsed.grid.xs,
-        ys: parsed.grid.ys,
-      }
-      current := Some(s)
-      persist(s)
-      renderSolving()
-    }
-  })
+  // Templates on first upload (inside the user-gesture window); canvas-free patterns if the
+  // browser blocks/randomises canvas reads.
+  if Belt.Array.length(templates.contents) == 0 {
+    buildTemplates()
+  }
+  let done = (w, h, data) => parseAndSolve(dataUrl, w, h, data)
+  // PNG: decode the bytes directly (no canvas — works under Firefox anti-fingerprinting). Anything
+  // else (e.g. JPEG) or a decode failure falls back to the canvas decoder.
+  Browser.decodePng(dataUrl, done, () => Browser.decodeImage(dataUrl, done))
 }
 
 let restore = (st: Persist.stored): unit => {
@@ -330,7 +360,8 @@ let restore = (st: Persist.stored): unit => {
 }
 
 let start = (): unit => {
-  buildTemplates()
+  // Templates are built lazily on the first upload (see onImage), not here: at page load there's
+  // no user activation, and Firefox anti-fingerprinting then blanks the canvas reads.
   Browser.onImageInput(onImage)
   switch Persist.load() {
   | Some(st) => restore(st)

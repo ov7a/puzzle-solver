@@ -12,7 +12,7 @@
     "build": "bun run res:build && bun run bundle",
     "serve": "bun run scripts/serve.ts",
     "start": "bun run build && bun run serve",
-    "test": "bun run res:build && bun lib/es6/test/SolverTest.res.js && bun lib/es6/test/ParserTest.res.js"
+    "test": "bun run res:build && bun lib/es6/test/SolverTest.res.js && bun lib/es6/test/ParserTest.res.js && bun test/ImageClueTest.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.24.0",
