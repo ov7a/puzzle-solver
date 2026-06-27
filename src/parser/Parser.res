@@ -14,6 +14,8 @@ let parse = (p: Pixels.t, templates: array<Digits.template>): result<parsed, str
   | Error(msg) => Error(msg)
   | Ok(g) =>
     let threshold = Grid.darkThreshold(p)
+    // Clue digits use a more lenient cut so greyed-out numbers are still read.
+    let clueInk = Grid.inkThreshold(p)
     let board = Classify.classifyBoard(p, g)
     let regionOf = Regions.detect(p, g, threshold)
 
@@ -28,7 +30,7 @@ let parse = (p: Pixels.t, templates: array<Digits.template>): result<parsed, str
     let clueLeft = leftX - pitch < 0 ? 0 : leftX - pitch
 
     let readClue = (b: Digits.box): (int, float) =>
-      switch Digits.recognizeNumber(p, threshold, b, templates) {
+      switch Digits.recognizeNumber(p, clueInk, b, templates) {
       | Some((v, conf)) => (v, conf)
       | None => (0, 0.0)
       }

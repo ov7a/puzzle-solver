@@ -117,9 +117,42 @@ let matchGlyph = (glyph: bitmap, templates: array<template>): (int, float) => {
   (bestVal.contents, bestScore.contents)
 }
 
+// Darkest and lightest luma inside a clue box. The lightest is the local paper; the darkest is
+// the clue ink (whatever its shade). Used to pick an ink cut adapted to THIS cell.
+let lumaRange = (p: Pixels.t, b: box): (int, int) => {
+  let mn = ref(255)
+  let mx = ref(0)
+  for y in b.y0 to b.y1 - 1 {
+    for x in b.x0 to b.x1 - 1 {
+      if x >= 0 && x < p.width && y >= 0 && y < p.height {
+        let l = luma(p.sample(x, y))
+        if l < mn.contents { mn := l }
+        if l > mx.contents { mx := l }
+      }
+    }
+  }
+  (mn.contents, mx.contents)
+}
+
+// Per-cell ink cut: midway between the local paper and the darkest ink. This reads BLACK and
+// GREYED-OUT clues alike — a grey digit (well above any fixed solid-ink cut) still sits far below
+// its own cell's paper, so a relative midpoint catches it. `fallback` (the global lenient cut)
+// is used only when the cell has too little contrast to trust (effectively blank).
+let cellThreshold = (p: Pixels.t, b: box, fallback: int): int => {
+  let (mn, mx) = lumaRange(p, b)
+  // Require real ink: a blank cell has near-uniform luma. Demand the darkest pixel be clearly
+  // below the local paper before we believe there's a digit here.
+  if mx - mn < 30 {
+    fallback
+  } else {
+    mn + (mx - mn) * 55 / 100
+  }
+}
+
 // Read the whole multi-digit number in a clue cell. Returns the value and the worst
 // per-digit match score (the confidence the UI uses to decide whether to flag it).
-let recognizeNumber = (p: Pixels.t, threshold: int, b: box, templates: array<template>): option<(int, float)> => {
+let recognizeNumber = (p: Pixels.t, fallback: int, b: box, templates: array<template>): option<(int, float)> => {
+  let threshold = cellThreshold(p, b, fallback)
   let segs = segment(p, threshold, b)
   if Belt.Array.length(segs) == 0 || Belt.Array.length(templates) == 0 {
     None

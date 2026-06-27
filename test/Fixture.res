@@ -63,6 +63,10 @@ let makeImage = (
   ~frame: option<(int, (int, int, int))>=?,
   ~margin: int=4,
   ~thinColor: (int, int, int)=(0, 0, 0),
+  // Clue indices to render in grey instead of black (mimics "greyed-out" clues on real sites).
+  ~greyCols: array<int>=[],
+  ~greyRows: array<int>=[],
+  ~greyColor: (int, int, int)=(175, 175, 175),
 ): image => {
   let n = Belt.Array.length(regions)
   let cols = Js.String.length(Belt.Array.getExn(regions, 0))
@@ -144,16 +148,20 @@ let makeImage = (
 
   // clue digits
   let black = (x, y) => setPx(x, y, 0, 0, 0)
+  let (gyr, gyg, gyb) = greyColor
+  let grey = (x, y) => setPx(x, y, gyr, gyg, gyb)
   let scale = 4
   let gh = 5 * scale
   // Clues live in the one-cell strip right next to the grid (as on real puzzle sites).
   for c in 0 to cols - 1 {
     let v = Belt.Array.getExn(colClues, c)
-    drawNumber(black, gx(c) + (cell - numberWidth(v, scale)) / 2, off - cell + (cell - gh) / 2, scale, v)
+    let ink = Belt.Array.some(greyCols, i => i == c) ? grey : black
+    drawNumber(ink, gx(c) + (cell - numberWidth(v, scale)) / 2, off - cell + (cell - gh) / 2, scale, v)
   }
   for r in 0 to n - 1 {
     let v = Belt.Array.getExn(rowClues, r)
-    drawNumber(black, off - cell + (cell - numberWidth(v, scale)) / 2, gy(r) + (cell - gh) / 2, scale, v)
+    let ink = Belt.Array.some(greyRows, i => i == r) ? grey : black
+    drawNumber(ink, off - cell + (cell - numberWidth(v, scale)) / 2, gy(r) + (cell - gh) / 2, scale, v)
   }
 
   {width: w, height: h, data: buf}

@@ -37,9 +37,9 @@ let boardOf = (fills: array<string>, cols: int): Puzzle.board => {
   )
 }
 
-let runCase = (~name, ~regions, ~fills, ~rowClues, ~colClues, ~bg=(255, 255, 255), ~frame=?, ~cell=40, ~off=44, ~margin=4) => {
+let runCase = (~name, ~regions, ~fills, ~rowClues, ~colClues, ~bg=(255, 255, 255), ~frame=?, ~cell=40, ~off=44, ~margin=4, ~greyCols=[], ~greyRows=[]) => {
   let cols = Js.String.length(Belt.Array.getExn(regions, 0))
-  let img = Fixture.makeImage(~regions, ~fills, ~rowClues, ~colClues, ~cell, ~off, ~margin, ~bg, ~frame=?frame)
+  let img = Fixture.makeImage(~regions, ~fills, ~rowClues, ~colClues, ~cell, ~off, ~margin, ~bg, ~frame=?frame, ~greyCols, ~greyRows)
   let px = Pixels.fromBytes(img.width, img.height, img.data)
   switch Parser.parse(px, templates) {
   | Error(msg) => check(name ++ ": parsed (" ++ msg ++ ")", false)
@@ -134,6 +134,62 @@ runCase(
   ~margin=96,
   ~bg=(242, 231, 195),
   ~frame=(16, (24, 24, 24)),
+)
+
+// ---- greyed-out clues -----------------------------------------------------------
+// Real sites grey out clues the user has "satisfied". Those digits sit well above the
+// solid-ink cut, so the lenient clue-ink threshold must still read them. Half the clues here
+// are grey; all must come back identical to a fully-black rendering.
+runCase(
+  ~name="greyed clues",
+  ~regions=["AAB", "ABB", "CCB"],
+  ~fills=["XXX", "WWW", "WWW"],
+  ~rowClues=[0, 3, 3],
+  ~colClues=[2, 2, 2],
+  ~greyCols=[0, 2],
+  ~greyRows=[1],
+)
+
+// ---- dark surrounding background + beige paper + greyed clues (dark-mode screenshot) -------
+// A thick near-black frame surrounds a beige card. Over the WHOLE image the dark border is the
+// dominant luminance, which would poison every paper-relative threshold — so paper must be the
+// dominant colour of the CENTRAL region instead. Combined with greyed clues, this is the
+// hardest of the real fixtures (parse6).
+runCase(
+  ~name="dark surround + beige + greyed",
+  ~regions=[
+    "AAAAABBBBB",
+    "AAAAABBBBB",
+    "CCCDDDDEEE",
+    "CCCDDDDEEE",
+    "CCCDDDDEEE",
+    "FFFFFGGGGG",
+    "FFFFFGGGGG",
+    "HHHIIIIJJJ",
+    "HHHIIIIJJJ",
+    "HHHIIIIJJJ",
+  ],
+  ~fills=[
+    "XXXXXXXXXX",
+    "WWWWWXXXXX",
+    "XXXXXXXWWW",
+    "WWWXXXXWWW",
+    "WWWWWWWWWW",
+    "XXXXXWWWWW",
+    "WWWWWWWWWW",
+    "XXXXXXXWWW",
+    "WWWXXXXWWW",
+    "WWWWWWWWWW",
+  ],
+  ~rowClues=[0, 5, 3, 6, 10, 5, 10, 3, 6, 10],
+  ~colClues=[6, 6, 6, 4, 4, 4, 4, 8, 8, 8],
+  ~cell=40,
+  ~off=240,
+  ~margin=240,
+  ~bg=(242, 231, 195),
+  ~frame=(190, (24, 24, 24)),
+  ~greyCols=[2, 3],
+  ~greyRows=[2, 8],
 )
 
 Js.log("All parser tests passed.")

@@ -16,14 +16,22 @@ type t = {
   ys: array<int>, // rows+1 horizontal line positions (top→bottom)
 }
 
-// Paper = the most common luminance (the grid's background).
+// Paper = the dominant luminance of the grid's background. We take the mode over the CENTRAL
+// region of the image only: the grid is centred, its cells are mostly empty paper, so the paper
+// colour dominates there. Sampling the whole image would let an outer page margin or a dark
+// surrounding background (e.g. a dark-mode screenshot) win the vote and poison every threshold.
 let paperLuma = (p: Pixels.t): int => {
+  // central half; fall back to the whole image if it is too small to sample.
+  let x0 = p.width >= 8 ? p.width / 4 : 0
+  let x1 = p.width >= 8 ? p.width * 3 / 4 : p.width
+  let y0 = p.height >= 8 ? p.height / 4 : 0
+  let y1 = p.height >= 8 ? p.height * 3 / 4 : p.height
   let hist = Belt.Array.make(256, 0)
-  let step = 1 + p.width * p.height / 200000
-  let y = ref(0)
-  while y.contents < p.height {
-    let x = ref(0)
-    while x.contents < p.width {
+  let step = 1 + (x1 - x0) * (y1 - y0) / 200000
+  let y = ref(y0)
+  while y.contents < y1 {
+    let x = ref(x0)
+    while x.contents < x1 {
       let l = luma(p.sample(x.contents, y.contents))
       Belt.Array.setExn(hist, l, Belt.Array.getExn(hist, l) + 1)
       x := x.contents + step
@@ -41,8 +49,13 @@ let paperLuma = (p: Pixels.t): int => {
   paper.contents
 }
 
-// Solid-ink threshold (for region borders and clue digits — NOT for faint grid lines).
+// Solid-ink threshold (for region borders and grid frame — NOT for faint grid lines).
 let darkThreshold = (p: Pixels.t): int => paperLuma(p) * 6 / 10
+
+// Clue-digit ink threshold. More lenient than `darkThreshold` so GREYED-OUT clue numbers
+// (medium grey, well above the solid-ink cut) are still read. The clue strip holds only digits
+// on paper — no grid lines (padded out by the caller) — so a near-paper cut is safe here.
+let inkThreshold = (p: Pixels.t): int => paperLuma(p) * 82 / 100
 
 let medianFloat = (xs: array<float>): float => {
   let s = Belt.SortArray.stableSortBy(xs, (a, b) => a -. b > 0.0 ? 1 : a == b ? 0 : -1)
