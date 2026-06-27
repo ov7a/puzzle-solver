@@ -880,7 +880,9 @@ let nextInference = (p: puzzle, b: board): option<(array<change>, string)> => {
 }
 
 type chain = {
-  steps: array<string>,
+  // each step: (sentence, forcedWater, forcedAir) — the flags let us drop steps irrelevant to the
+  // contradiction (an overflow is caused by water fills, a shortfall by forced empties).
+  steps: array<(string, bool, bool)>,
   fills: array<(int, int)>,
   empties: array<(int, int)>,
   reason: string,
@@ -918,8 +920,10 @@ let explainChain = (p: puzzle, b: board, cell: int, assume: cellState): option<c
       switch nextInference(p, trial) {
       | Some((changes, text)) =>
         applyChanges(trial, p, changes)
-        if !Belt.Array.some(steps, s => s == text) {
-          Belt.Array.push(steps, text)
+        let hasWater = Belt.Array.some(changes, c => c.state == Water)
+        let hasAir = Belt.Array.some(changes, c => c.state == Air)
+        if !Belt.Array.some(steps, ((t, _, _)) => t == text) {
+          Belt.Array.push(steps, (text, hasWater, hasAir))
         }
       | None => stuck := true
       }
@@ -962,7 +966,14 @@ let lookaheadChain = (p: puzzle, b: board): option<deduction> => {
     let assumedWord = forced == Water ? "empty" : "water"
     let forcedWord = forced == Water ? "water" : "empty"
     let cellWord = forced == Water ? "blue cell" : "red cell"
-    let chainText = Belt.Array.length(ch.steps) > 0 ? " " ++ Js.Array2.joinWith(ch.steps, " ") : ""
+    // Narrate only the steps that drive the contradiction: an overflow ("more than its clue") is
+    // reached by forcing WATER; a shortfall by forcing cells EMPTY. Dropping the rest removes
+    // side-branches like "the cell above stays empty" that don't bear on the broken clue.
+    let overflow = Js.String2.includes(ch.reason, "more than")
+    let relevant = Belt.Array.keep(ch.steps, ((_, w, a)) => overflow ? w : a)
+    let kept = Belt.Array.length(relevant) > 0 ? relevant : ch.steps
+    let texts = Belt.Array.map(kept, ((t, _, _)) => t)
+    let chainText = Belt.Array.length(texts) > 0 ? " " ++ Js.Array2.joinWith(texts, " ") : ""
     Some({
       changes: [{row, col, state: forced}],
       evidence: [],

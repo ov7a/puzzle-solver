@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import * as Pixels from "../lib/es6/src/parser/Pixels.res.js";
 import * as Parser from "../lib/es6/src/parser/Parser.res.js";
 import * as BakedGlyphs from "../lib/es6/src/parser/BakedGlyphs.res.js";
+import * as Solver from "../lib/es6/src/solver/Solver.res.js";
+import * as Puzzle from "../lib/es6/src/solver/Puzzle.res.js";
 
 let failed = 0;
 const check = (name, cond) => {
@@ -83,6 +85,26 @@ for (const [name, exp] of Object.entries(cases)) {
   const p = res._0.puzzle;
   check(name + ": column clues", p.colClues.join(",") === exp.cols.join(","));
   check(name + ": row clues", p.rowClues.join(",") === exp.rows.join(","));
+}
+
+// Regression: an OVERFLOW look-ahead ("…more than its clue") must not narrate the air-up gravity
+// step ("Water can't sit above an empty cell…"). That step forces only empties, so it can't drive
+// an overflow — it's a confusing side-branch. Solve parse7 and confirm none slip through.
+{
+  const [w, h, data] = await decodePng(new Uint8Array(readFileSync(new URL("parse7.png", dir))));
+  const res = Parser.parse(Pixels.fromBytes(w, h, data), templates);
+  const p = res._0.puzzle;
+  const b = Puzzle.copy(res._0.board);
+  let spurious = 0;
+  for (let s = 0; s < 400; s++) {
+    const d = Solver.nextStep(p, b);
+    if (!d) break;
+    if (d.rule === "Look-ahead" && d.explanation.includes("more than its clue") && d.explanation.includes("sit above an empty cell")) {
+      spurious++;
+    }
+    Solver.applyChanges(b, p, d.changes);
+  }
+  check("parse7: overflow look-aheads omit the irrelevant air-up step", spurious === 0);
 }
 
 if (failed > 0) {
