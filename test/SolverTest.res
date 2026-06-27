@@ -179,4 +179,147 @@ check(
   ),
 )
 
+// ============================================================================
+// Hint coverage: every rule and its wording variants. Each rule function is called
+// directly on a minimal puzzle so the assertion is isolated from rule ordering.
+// ============================================================================
+
+// Sorted "row,col=W/X" signature of a deduction's changes, for exact comparison.
+let sig = (d: Solver.deduction): string => {
+  let parts = Belt.Array.map(d.changes, c =>
+    Belt.Int.toString(c.row) ++ "," ++ Belt.Int.toString(c.col) ++ "=" ++ (c.state == Water ? "W" : "X")
+  )
+  Js.Array2.joinWith(Belt.SortArray.stableSortBy(parts, (a, b) => a < b ? -1 : a > b ? 1 : 0), " ")
+}
+
+// Assert a deduction fired with the expected rule, an explanation containing `phrase`, and
+// (when `expSig` is non-empty) exactly those changes.
+let hint = (name, d: option<Solver.deduction>, rule, phrase, expSig) =>
+  switch d {
+  | None => check(name ++ ": fired", false)
+  | Some(x) =>
+    check(name ++ " [rule " ++ x.rule ++ "]", x.rule == rule)
+    check(name ++ " [explains: " ++ phrase ++ "]", Js.String2.includes(x.explanation, phrase))
+    if expSig != "" {
+      check(name ++ " [changes " ++ sig(x) ++ "]", sig(x) == expSig)
+    }
+  }
+
+// ---- rule 1: Aquarium level (water level within one aquarium) ------------------
+hint("AL water same-level", Solver.aquariumLevel(
+  puzzleFromRegions(["AA", "BB"], [2, 0], [1, 1]), boardFromGivens(["W.", ".."])),
+  "Aquarium level", "already water at this level", "0,1=W")
+hint("AL water same-level (plural)", Solver.aquariumLevel(
+  puzzleFromRegions(["AAA", "BBB"], [3, 0], [1, 1, 1]), boardFromGivens(["W..", "..."])),
+  "Aquarium level", "these cells are water too", "0,1=W 0,2=W")
+hint("AL water above", Solver.aquariumLevel(
+  puzzleFromRegions(["AB", "AB", "AB"], [1, 1, 1], [3, 0]), boardFromGivens(["W.", "..", ".."])),
+  "Aquarium level", "holds water above", "1,0=W")
+hint("AL air same-level (plural)", Solver.aquariumLevel(
+  puzzleFromRegions(["AAA", "BBB"], [0, 3], [1, 1, 1]), boardFromGivens(["X..", "..."])),
+  "Aquarium level", "these cells are empty too", "0,1=X 0,2=X")
+hint("AL air below (singular)", Solver.aquariumLevel(
+  puzzleFromRegions(["AB", "AB", "AB"], [0, 0, 0], [0, 2]), boardFromGivens(["..", "..", "X."])),
+  "Aquarium level", "empty cell below", "1,0=X")
+
+// ---- rule 2: line counting (Line full / Line forced) --------------------------
+hint("LC line full (plural clue)", Solver.lineCounting(
+  puzzleFromRegions(["AAB", "AAB"], [2, 2], [1, 1, 0]), boardFromGivens(["WW.", "..."])),
+  "Line full", "its 2 water cells", "0,2=X")
+hint("LC line full (singular clue)", Solver.lineCounting(
+  puzzleFromRegions(["AB", "AB"], [1, 2], [1, 1]), boardFromGivens(["W.", ".."])),
+  "Line full", "its 1 water cell", "0,1=X")
+hint("LC line forced (plural)", Solver.lineCounting(
+  puzzleFromRegions(["AAA", "BBB"], [3, 0], [1, 1, 1]), emptyBoard(puzzleFromRegions(["AAA", "BBB"], [3, 0], [1, 1, 1]))),
+  "Line forced", "needs 3 more water cells", "0,0=W 0,1=W 0,2=W")
+hint("LC line forced (singular)", Solver.lineCounting(
+  puzzleFromRegions(["ABC", "ABC"], [1, 1], [0, 0, 1]), boardFromGivens(["XX.", "..."])),
+  "Line forced", "so it is water", "0,2=W")
+
+// ---- rule 3: Row aquarium fit (subset-sum) ------------------------------------
+hint("RF too-wide (single)", Solver.rowSubsetSum(
+  puzzleFromRegions(["AAABCD", "EEEFGH"], [2, 3], [1, 1, 1, 1, 1, 1]),
+  emptyBoard(puzzleFromRegions(["AAABCD", "EEEFGH"], [2, 3], [1, 1, 1, 1, 1, 1]))),
+  "Row aquarium fit", "the red aquarium is 3 wide", "0,0=X 0,1=X 0,2=X")
+hint("RF too-wide (plural)", Solver.rowSubsetSum(
+  puzzleFromRegions(["AAABBBCDE", "FFFFFFFFF"], [2, 9], [1, 1, 1, 1, 1, 1, 1, 1, 1]),
+  emptyBoard(puzzleFromRegions(["AAABBBCDE", "FFFFFFFFF"], [2, 9], [1, 1, 1, 1, 1, 1, 1, 1, 1]))),
+  "Row aquarium fit", "each red aquarium is wider than that (widths 3, 3)", "0,0=X 0,1=X 0,2=X 0,3=X 0,4=X 0,5=X")
+hint("RF subset-sum forced water", Solver.rowSubsetSum(
+  puzzleFromRegions(["AAABCD", "EEEFGH"], [4, 3], [1, 1, 1, 1, 1, 1]),
+  emptyBoard(puzzleFromRegions(["AAABCD", "EEEFGH"], [4, 3], [1, 1, 1, 1, 1, 1]))),
+  "Row aquarium fit", "blue cells must be water", "0,0=W 0,1=W 0,2=W")
+hint("RF subset-sum + known water + singular cell", Solver.rowSubsetSum(
+  puzzleFromRegions(["ABBBC", "DDDDD"], [2, 5], [1, 1, 1, 1, 1]), boardFromGivens(["W....", "....."])),
+  "Row aquarium fit", "already water, leaving 1 to place", "0,1=X 0,2=X 0,3=X 0,4=W")
+
+// ---- rule 4: Aquarium level elimination (binding line) ------------------------
+hint("AE water binding column", Solver.aquariumLevels(
+  puzzleFromRegions(["AB", "AB", "CB"], [1, 1, 2], [2, 2]),
+  emptyBoard(puzzleFromRegions(["AB", "AB", "CB"], [1, 1, 2], [2, 2]))),
+  "Aquarium level", "Column 1 can't reach its 2 water cells unless this aquarium fills at least 1 row", "1,0=W")
+hint("AE air binding column", Solver.aquariumLevels(
+  puzzleFromRegions(["AB", "AB", "AB"], [1, 1, 1], [1, 2]), boardFromGivens(["..", "..", "W."])),
+  "Aquarium level", "Column 1 would exceed its 1 water cell if this aquarium rose any higher", "0,0=X 1,0=X")
+
+// ---- reconstructed real puzzle (parse1 clues+regions): drives look-ahead -------
+let recReg = [
+  "AAABBBCCDD", "EEAAABFFGG", "HHHHHIIIGG", "JJJJKKKLLM", "NOPQQRKKSM",
+  "NOPPTRUUSS", "VWWPTTXYYS", "VWWZZXXY[[", "V\\]ZZX^_``", "V\\]]ZZ^_aa",
+]
+let recP = puzzleFromRegions(recReg, [7, 6, 3, 6, 5, 6, 4, 3, 4, 8], [3, 5, 3, 6, 5, 5, 5, 7, 6, 7])
+
+// ---- every rule must also FIRE on the real reconstructed puzzle ----------------
+// Solve it from empty, recording the first explanation seen for each rule (splitting the two
+// distinct rules that share the "Aquarium level" label by their wording). Then assert each rule
+// actually surfaced — so the rules aren't just unit-tested in isolation but exercised end-to-end.
+let seen = Belt.HashMap.String.make(~hintSize=16)
+let rb = copy(emptyBoard(recP))
+let go = ref(true)
+while go.contents {
+  switch Solver.nextStep(recP, rb) {
+  | Some(d) =>
+    let key =
+      d.rule == "Aquarium level"
+        ? Js.String2.includes(d.explanation, "can't reach") ||
+            Js.String2.includes(d.explanation, "would exceed")
+            ? "Aquarium level (elimination)"
+            : "Aquarium level (water level)"
+        : d.rule
+    if !Belt.HashMap.String.has(seen, key) {
+      Belt.HashMap.String.set(seen, key, d.explanation)
+    }
+    Solver.applyChanges(rb, recP, d.changes)
+  | None => go := false
+  }
+}
+// `phrase` "" only asserts the rule fired (exact wording is covered by the direct tests above);
+// for look-ahead (which has no direct test) we also pin its reason text.
+let real = (key, phrase) =>
+  switch Belt.HashMap.String.get(seen, key) {
+  | Some(expl) => check("real puzzle fires " ++ key, phrase == "" || Js.String2.includes(expl, phrase))
+  | None => check("real puzzle fires " ++ key, false)
+  }
+real("Row aquarium fit", "")
+real("Aquarium level (water level)", "")
+real("Aquarium level (elimination)", "")
+real("Line full", "")
+real("Line forced", "")
+real("Look-ahead", "which is impossible")
+real("Look-ahead (trial)", "exhaustively trying to finish the grid")
+
+// ---- rule 8: No valid solution (conflict) — the inconsistent parse1 marks ------
+let recMarks = boardFromGivens([
+  "......WWWW", "..........", "XXXXXWWWXX", "WWWWXXXWWX", "......XX.X",
+  "..........", "..........", "..........", "..........", "..........",
+])
+check(
+  "conflict detected on impossible marks",
+  switch Solver.conflict(recP, recMarks) {
+  | Some(_) => true
+  | None => false
+  },
+)
+check("conflict silent on a solvable board", Solver.conflict(recP, emptyBoard(recP)) == None)
+
 Js.log("All solver tests passed.")

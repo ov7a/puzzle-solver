@@ -119,6 +119,24 @@ let rec renderSolving = (): unit =>
         ? `<p class="hint">⚠️ Some clue numbers were read with <span class="low-ex">low confidence</span>. If a step looks wrong, click <b>Fix clue numbers</b> below.</p>`
         : "",
     )
+    switch Solver.conflict(s.puzzle, s.board) {
+    | Some((why, isRow, idx)) =>
+      // The current marks can't be completed at all — warn instead of a misleading deduction.
+      lastDeduction := None
+      renderField(s, [])
+      Browser.highlightClue(isRow, idx)
+      Browser.setHtml(
+        "explain",
+        `<p class="rule">No valid solution</p>` ++
+        `<p>These marks can't be completed — ${why}. A crossed or filled cell is likely wrong, or a clue was mis-read. Try <b>Fix clue numbers</b>, or re-check the marked cells.</p>`,
+      )
+      Browser.setHtml(
+        "controls",
+        `<button id="fix" class="primary">Fix clue numbers</button> <button id="newimg">New puzzle</button>`,
+      )
+      Browser.onClick("fix", openClueEditor)
+      Browser.onClick("newimg", resetToInput)
+    | None =>
     let step = Solver.nextStep(s.puzzle, s.board)
     lastDeduction := step
     switch step {
@@ -147,14 +165,10 @@ let rec renderSolving = (): unit =>
         (hasAir ? `<span class="chip air">mark empty</span>` : "") ++
         (Belt.Array.length(d.evidence) > 0 ? `<span class="chip why">the reason</span>` : "")
       }
-      let reasonNote =
-        Belt.Array.length(d.evidence) > 0
-          ? ` The <span class="swatch-why">amber</span> cells are the reason.`
-          : ""
       Browser.setHtml(
         "explain",
         `<p class="rule">${d.rule}</p><div class="chips">${chips}</div>` ++
-        `<p>${d.explanation}${reasonNote}</p>`,
+        `<p>${d.explanation}</p>`,
       )
       switch d.detail {
       | Some(det) => Browser.highlightClue(det.violIsRow, det.violLine)
@@ -180,6 +194,7 @@ let rec renderSolving = (): unit =>
       )
       Browser.onClick("fix", openClueEditor)
       Browser.onClick("newimg", resetToInput)
+    }
     }
   }
 and applyAndNext = (): unit =>

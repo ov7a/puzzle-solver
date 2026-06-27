@@ -80,12 +80,16 @@ let consistentAfter = (p: puzzle, b: board, changes: array<change>): bool => {
   consistent(p, trial)
 }
 
-// ---- rule 1: gravity within an aquarium ---------------------------------------
+// "3 cells" / "1 cell": a count followed by a noun, pluralised with a trailing "s" unless it's 1.
+let plural = (n: int, word: string): string =>
+  Belt.Int.toString(n) ++ " " ++ word ++ (n == 1 ? "" : "s")
 
-// Water fills from the bottom with a level surface, so a single known water cell forces
-// every same-aquarium cell at or below it, and a single known air cell forces every
-// same-aquarium cell at or above it.
-let gravity = (p: puzzle, b: board): option<deduction> => {
+// ---- rule 1: water level within an aquarium -----------------------------------
+
+// An aquarium's water sits at one flat level across its full width. So a known water cell forces
+// every same-aquarium cell at or below it (same level, then lower), and a known air cell forces
+// every same-aquarium cell at or above it. Each step reveals the one row nearest the evidence.
+let aquariumLevel = (p: puzzle, b: board): option<deduction> => {
   let result = ref(None)
   let region = ref(0)
   while result.contents == None && region.contents < regionCount(p) {
@@ -112,18 +116,25 @@ let gravity = (p: puzzle, b: board): option<deduction> => {
     // Reveal only ONE line (one row of this aquarium) per step, so each hint is easy to follow:
     // the line nearest the known water/air. Later steps extend it.
     let waters = Belt.Array.keep(all, ch => ch.state == Water)
-    let (changes, isWater) = if Belt.Array.length(waters) > 0 {
+    let (changes, isWater, changedRow) = if Belt.Array.length(waters) > 0 {
       let topRow = Belt.Array.reduce(waters, p.rows, (m, ch) => ch.row < m ? ch.row : m)
-      (Belt.Array.keep(waters, ch => ch.row == topRow), true)
+      (Belt.Array.keep(waters, ch => ch.row == topRow), true, topRow)
     } else {
       let botRow = Belt.Array.reduce(all, -1, (m, ch) => ch.row > m ? ch.row : m)
-      (Belt.Array.keep(all, ch => ch.row == botRow), false)
+      (Belt.Array.keep(all, ch => ch.row == botRow), false, botRow)
     }
     if Belt.Array.length(changes) > 0 && consistentAfter(p, b, changes) {
-      let explanation = isWater
-        ? "This aquarium already holds water (shown in amber). Water sits level and sinks, so the next line down in the same aquarium must also be water."
-        : "This aquarium is empty above (shown in amber). Water can never sit above an empty cell, so the next line up in the same aquarium stays empty."
-      result := Some({changes, evidence: cells, rule: "Aquarium gravity", explanation, detail: None})
+      // Highlight only this level (the aquarium's cells in the row being filled).
+      let evidence = Belt.Array.keep(cells, ((r, _)) => r == changedRow)
+      let sameLevel = isWater ? changedRow == waterTop.contents : changedRow == airBottom.contents
+      let these = Belt.Array.length(changes) == 1 ? "this cell is" : "these cells are"
+      let explanation = switch (isWater, sameLevel) {
+      | (true, true) => `There's already water at this level in the aquarium, so ${these} water too.`
+      | (true, false) => `This aquarium holds water above, so ${these} water too.`
+      | (false, true) => `This level of the aquarium is already empty, so ${these} empty too.`
+      | (false, false) => `There's an empty cell below in this aquarium, so ${these} empty too.`
+      }
+      result := Some({changes, evidence, rule: "Aquarium level", explanation, detail: None})
     }
     region := region.contents + 1
   }
@@ -150,13 +161,15 @@ let lineCounting = (p: puzzle, b: board): option<deduction> => {
       accept(
         Belt.Array.map(unknowns, ((r, c, _)) => {row: r, col: c, state: Air}),
         "Line full",
-        `${label} already has its ${Belt.Int.toString(clue)} water cell(s), so every remaining cell in it is empty.`,
+        `${label} already has its ${plural(clue, "water cell")}, so every remaining cell in it is empty.`,
       )
     } else if needed == Belt.Array.length(unknowns) {
       accept(
         Belt.Array.map(unknowns, ((r, c, _)) => {row: r, col: c, state: Water}),
         "Line forced",
-        `${label} needs ${Belt.Int.toString(needed)} more water cell(s) and has exactly that many unknown cells left, so they are all water.`,
+        needed == 1
+          ? `${label} needs 1 more water cell and has exactly one unknown cell left, so it is water.`
+          : `${label} needs ${plural(needed, "more water cell")} and has exactly that many unknown cells left, so they are all water.`,
       )
     } else {
       None
@@ -243,6 +256,8 @@ let rowSubsetSum = (p: puzzle, b: board): option<deduction> => {
         }
       }
       let changes = []
+      let forcedAirWidths = []
+      let forcedWaterWidths = []
       for i in 0 to k - 1 {
         let g = Belt.Array.getExn(unknownGroups, i)
         let forced = if Belt.Array.getExn(canBeWater, i) && !Belt.Array.getExn(canBeAir, i) {
@@ -253,17 +268,69 @@ let rowSubsetSum = (p: puzzle, b: board): option<deduction> => {
           None
         }
         switch forced {
-        | Some(state) =>
-          Belt.Array.forEach(g.cols, col => Belt.Array.push(changes, {row, col, state}))
-        | None => ()
+        | Some(Water) =>
+          Belt.Array.forEach(g.cols, col => Belt.Array.push(changes, {row, col, state: Water}))
+          Belt.Array.push(forcedWaterWidths, Belt.Array.length(g.cols))
+        | Some(Air) =>
+          Belt.Array.forEach(g.cols, col => Belt.Array.push(changes, {row, col, state: Air}))
+          Belt.Array.push(forcedAirWidths, Belt.Array.length(g.cols))
+        | _ => ()
         }
       }
       if Belt.Array.length(changes) > 0 && consistentAfter(p, b, changes) {
+        // Spell out the actual arithmetic: the target, the whole-aquarium widths in play, and
+        // why each forced aquarium can't (red) or must (blue) be part of every total that fits.
+        let clue = Belt.Array.getExn(p.rowClues, row)
+        let fmt = ws => Js.Array2.joinWith(Belt.Array.map(ws, Belt.Int.toString), ", ")
+        let widths = Belt.Array.map(unknownGroups, g => Belt.Array.length(g.cols))
+        let label = (ws, noun) => Belt.Array.length(ws) > 1 ? noun ++ "s" : noun
+        let intro =
+          `In this row, the sum of whole-aquarium widths must be ${Belt.Int.toString(clue)}. ` ++
+          (knownWater > 0
+            ? `${plural(knownWater, "cell")} ${knownWater == 1
+                  ? "is"
+                  : "are"} already water, leaving ${Belt.Int.toString(remaining)} to place. `
+            : ``) ++
+          `The undecided aquariums have widths ${fmt(widths)}. `
+        let sumW = ws => Belt.Array.reduce(ws, 0, (a, w) => a + w)
+        let airPart =
+          Belt.Array.length(forcedAirWidths) > 0
+            ? `No combination of them adding up to ${Belt.Int.toString(
+                remaining,
+              )} can include the ${label(forcedAirWidths, "red aquarium")} (${label(
+                forcedAirWidths,
+                "width",
+              )} ${fmt(forcedAirWidths)}), so the ${sumW(forcedAirWidths) == 1 ? "red cell must be empty" : "red cells must be empty"}. `
+            : ``
+        let waterPart =
+          Belt.Array.length(forcedWaterWidths) > 0
+            ? `Every combination adding up to ${Belt.Int.toString(
+                remaining,
+              )} includes the ${label(forcedWaterWidths, "blue aquarium")} (${label(
+                forcedWaterWidths,
+                "width",
+              )} ${fmt(forcedWaterWidths)}), so the ${sumW(forcedWaterWidths) == 1 ? "blue cell must be water" : "blue cells must be water"}. `
+            : ``
+        // Simplest case: the forced-empty aquariums are each wider than the water this row still
+        // needs, so they trivially can't be filled — no combination reasoning required.
+        let allAirTooWide =
+          Belt.Array.length(forcedWaterWidths) == 0 &&
+          Belt.Array.length(forcedAirWidths) > 0 &&
+          Belt.Array.every(forcedAirWidths, w => w > remaining)
+        let explanation = if allAirTooWide {
+          Belt.Array.length(forcedAirWidths) == 1
+            ? `This row needs only ${plural(remaining, "water cell")}, but the red aquarium is ${Belt.Int.toString(
+                  Belt.Array.getExn(forcedAirWidths, 0),
+                )} wide — too big to fit, so its cells are empty.`
+            : `This row needs only ${plural(remaining, "water cell")}, but each red aquarium is wider than that (widths ${fmt(forcedAirWidths)}), so their cells are empty.`
+        } else {
+          Js.String2.trim(intro ++ airPart ++ waterPart)
+        }
         result := Some({
           changes,
           evidence: Belt.Array.makeBy(p.cols, c => (row, c)),
           rule: "Row aquarium fit",
-          explanation: `In this row each aquarium is wholly water or wholly empty, and only one combination of aquariums adds up to the row's clue. That fixes the highlighted cells.`,
+          explanation,
           detail: None,
         })
       }
@@ -319,11 +386,82 @@ let aquariumLevels = (p: puzzle, b: board): option<deduction> => {
         }
       )
       if Belt.Array.length(changes) > 0 {
+        // Name the single binding line, and force ONLY that line's cells this step — the rest of
+        // the aquarium follows by the simple same-level rule on later steps, so the highlight (and
+        // the deduction) stays focused on the column/row that actually drives it.
+        let minLevel = Belt.Array.reduce(feasible, p.rows + 1, (m, l) => l < m ? l : m)
+        let maxLevel = Belt.Array.reduce(feasible, -1, (m, l) => l > m ? l : m)
+        // Board with this aquarium pinned to the given level (water where row >= level).
+        let trialAt = lvl => {
+          let t = copy(b)
+          Belt.Array.forEach(cells, ((r, c)) =>
+            Belt.Array.setExn(t, idx(p, r, c), r >= lvl ? Water : Air)
+          )
+          t
+        }
+        let waterOf = ls => Belt.Array.keep(ls, s => s == Water)->Belt.Array.length
+        let unkOf = ls => Belt.Array.keep(ls, s => s == Unknown)->Belt.Array.length
+        let rowStates = (t, r) => Belt.Array.makeBy(p.cols, c => get(p, t, r, c))
+        let colStates = (t, c) => Belt.Array.makeBy(p.rows, r => get(p, t, r, c))
+        // First line that can no longer reach its clue. Returns (label, clue, isRow, index).
+        let shortLine = t => {
+          let found = ref(None)
+          let chk = (ls, clue, label, isRow, i) =>
+            if found.contents == None && waterOf(ls) + unkOf(ls) < clue {
+              found := Some((label, clue, isRow, i))
+            }
+          for r in 0 to p.rows - 1 { chk(rowStates(t, r), Belt.Array.getExn(p.rowClues, r), `Row ${Belt.Int.toString(r + 1)}`, true, r) }
+          for c in 0 to p.cols - 1 { chk(colStates(t, c), Belt.Array.getExn(p.colClues, c), `Column ${Belt.Int.toString(c + 1)}`, false, c) }
+          found.contents
+        }
+        // First line that would hold more water than its clue allows.
+        let exceedLine = t => {
+          let found = ref(None)
+          let chk = (ls, clue, label, isRow, i) =>
+            if found.contents == None && waterOf(ls) > clue {
+              found := Some((label, clue, isRow, i))
+            }
+          for r in 0 to p.rows - 1 { chk(rowStates(t, r), Belt.Array.getExn(p.rowClues, r), `Row ${Belt.Int.toString(r + 1)}`, true, r) }
+          for c in 0 to p.cols - 1 { chk(colStates(t, c), Belt.Array.getExn(p.colClues, c), `Column ${Belt.Int.toString(c + 1)}`, false, c) }
+          found.contents
+        }
+        let hasWater = Belt.Array.some(changes, ch => ch.state == Water)
+        let hasAir = Belt.Array.some(changes, ch => ch.state == Air)
+        let reasonWater = hasWater ? shortLine(trialAt(maxLevel + 1)) : None
+        let reasonAir = hasAir ? exceedLine(trialAt(minLevel - 1)) : None
+        // Keep only the binding line's cells (fall back to all if the line can't be pinned).
+        let restrict = (chs, reason) =>
+          switch reason {
+          | Some((_, _, isRow, i)) =>
+            let f = Belt.Array.keep(chs, ch => isRow ? ch.row == i : ch.col == i)
+            Belt.Array.length(f) > 0 ? f : chs
+          | None => chs
+          }
+        let waterCh = restrict(Belt.Array.keep(changes, ch => ch.state == Water), reasonWater)
+        let airCh = restrict(Belt.Array.keep(changes, ch => ch.state == Air), reasonAir)
+        let nWater = Belt.Array.length(waterCh)
+        let nAir = Belt.Array.length(airCh)
+        let waterPart = switch reasonWater {
+        | Some((label, clue, isRow, _)) =>
+          ` ${label} can't reach its ${plural(clue, "water cell")} unless this aquarium fills at least ${plural(nWater, isRow ? "cell" : "row")}.`
+        | None => nWater > 0 ? ` ${nWater == 1 ? "This cell" : "These cells"} must be water to keep every count satisfiable.` : ``
+        }
+        let airPart = switch reasonAir {
+        | Some((label, clue, _, _)) => ` ${label} would exceed its ${plural(clue, "water cell")} if this aquarium rose any higher.`
+        | None => nAir > 0 ? ` ${nAir == 1 ? "This cell" : "These cells"} must be empty to keep every count satisfiable.` : ``
+        }
+        // Highlight only the aquarium cells on the binding line(s).
+        let evidenceLine = reason =>
+          switch reason {
+          | Some((_, _, isRow, i)) => Belt.Array.keep(cells, ((r, c)) => isRow ? r == i : c == i)
+          | None => []
+          }
+        let evid = Belt.Array.concat(evidenceLine(reasonWater), evidenceLine(reasonAir))
         result := Some({
-          changes,
-          evidence: cells,
+          changes: Belt.Array.concat(waterCh, airCh),
+          evidence: Belt.Array.length(evid) > 0 ? evid : cells,
           rule: "Aquarium level",
-          explanation: "Only some water levels for this aquarium fit every row and column count. In all of those that remain, the highlighted cells come out the same — so they are forced.",
+          explanation: Js.String2.trim(waterPart ++ airPart),
           detail: None,
         })
       }
@@ -480,21 +618,12 @@ let levelPropagate = (p: puzzle, b: board): (array<change>, option<(string, bool
   (changes, bad.contents, badRound.contents)
 }
 
-let levelRule = (p: puzzle, b: board): option<deduction> =>
-  switch levelPropagate(p, b) {
-  | (changes, None, _) if Belt.Array.length(changes) > 0 =>
-    Some({
-      changes,
-      evidence: [],
-      rule: "Water level",
-      explanation: "Fitting each row's and column's count restricts how high these aquariums can fill, which settles the highlighted cells.",
-      detail: None,
-    })
-  | _ => None
-  }
-
+// Note: `levelPropagate` is NOT exposed as a standalone forward hint. A wrapper rule once sat
+// here ("Water level"), but the per-aquarium elimination rule above plus the step-by-step loop
+// dominate it — across 20k random puzzles it never once fired before the other rules. The
+// propagator still earns its keep as the engine behind look-ahead (below) and `conflict`.
 let noBacktrackStep = (p: puzzle, b: board): option<deduction> =>
-  switch gravity(p, b) {
+  switch aquariumLevel(p, b) {
   | Some(_) as d => d
   | None =>
     switch lineCounting(p, b) {
@@ -502,11 +631,7 @@ let noBacktrackStep = (p: puzzle, b: board): option<deduction> =>
     | None =>
       switch rowSubsetSum(p, b) {
       | Some(_) as d => d
-      | None =>
-        switch aquariumLevels(p, b) {
-        | Some(_) as d => d
-        | None => levelRule(p, b)
-        }
+      | None => aquariumLevels(p, b)
       }
     }
   }
@@ -704,7 +829,8 @@ let nextInference = (p: puzzle, b: board): option<(array<change>, string)> => {
     if Belt.Array.length(waters) > 0 {
       result := Some((waters, "Water settles to one level, so the rest of that aquarium fills with water."))
     } else if Belt.Array.length(airs) > 0 {
-      result := Some((airs, "Water can't sit above an empty cell, so the cells above stay empty in that aquarium."))
+      let above = Belt.Array.length(airs) == 1 ? "the cell above stays" : "the cells above stay"
+      result := Some((airs, `Water can't sit above an empty cell, so ${above} empty in that aquarium.`))
     }
     region := region.contents + 1
   }
@@ -717,12 +843,14 @@ let nextInference = (p: puzzle, b: board): option<(array<change>, string)> => {
     } else if w == clue {
       Some((
         Belt.Array.map(unk, ((r, c, _)) => {row: r, col: c, state: Air}),
-        `${label} now holds all ${Belt.Int.toString(clue)} of its water, so its other cells are empty.`,
+        `${label} now holds all ${Belt.Int.toString(clue)} of its water, so ${Belt.Array.length(unk) == 1 ? "its other cell is" : "its other cells are"} empty.`,
       ))
     } else if clue - w == Belt.Array.length(unk) {
       Some((
         Belt.Array.map(unk, ((r, c, _)) => {row: r, col: c, state: Water}),
-        `${label} needs ${Belt.Int.toString(clue - w)} more water with exactly that many cells left, so they fill.`,
+        clue - w == 1
+          ? `${label} needs 1 more water cell with exactly one cell left, so it fills.`
+          : `${label} needs ${plural(clue - w, "more water cell")} with exactly that many cells left, so they fill.`,
       ))
     } else {
       None
@@ -961,6 +1089,17 @@ let lookaheadDeep = (p: puzzle, b: board): option<deduction> =>
   }
 
 // ---- public API ---------------------------------------------------------------
+
+// The current marks can't be completed into ANY valid solution (e.g. a crossed cell makes a
+// column unable to reach its clue). Returns a human reason plus the broken clue line so the UI
+// can warn instead of emitting a misleading deduction. NOT used by `solve`, which assumes a
+// solvable puzzle — this is only for the interactive hint, where bad input (a mis-read mark or
+// clue, or a hand-made/edited board) is possible.
+let conflict = (p: puzzle, b: board): option<(string, bool, int)> =>
+  switch levelPropagate(p, b) {
+  | (_, Some(reason), _) => Some(reason)
+  | _ => None
+  }
 
 // The next single deductive step: forward pure-logic rules, then explainable look-ahead
 // (names the contradiction), then deep look-ahead as a last resort.
